@@ -1,5 +1,6 @@
 // Ignore Spelling: Whitelist
 
+using System.Globalization;
 using System.Net;
 
 namespace AspNetCore.SecurityKey;
@@ -111,16 +112,29 @@ public static class SecurityKeyWhitelist
         if (ipAddress == null)
             return false;
 
-        if (ipAddress.Equals(IPAddress.Any) || ipAddress.Equals(IPAddress.IPv6Any))
+        var normalized = Normalize(ipAddress);
+        if (IsUnspecified(normalized))
             return false;
 
         // Check AllowedAddresses
-        if (allowedAddresses?.Count > 0 && allowedAddresses.Any(addr => IPAddress.TryParse(addr, out var ip) && ip.Equals(ipAddress)))
-            return true;
+        if (allowedAddresses?.Count > 0)
+        {
+            for (var i = 0; i < allowedAddresses.Count; i++)
+            {
+                if (TryParseAddress(allowedAddresses[i], out var allowed) && allowed.Equals(normalized))
+                    return true;
+            }
+        }
 
         // Check AllowedNetworks (CIDR)
-        if (allowedNetworks?.Count > 0 && allowedNetworks.Any(network => IsIpInNetwork(ipAddress, network)))
-            return true;
+        if (allowedNetworks?.Count > 0)
+        {
+            for (var i = 0; i < allowedNetworks.Count; i++)
+            {
+                if (TryParseNetwork(allowedNetworks[i], out var network) && NetworkContains(network, ipAddress))
+                    return true;
+            }
+        }
 
         return false;
     }
@@ -174,53 +188,88 @@ public static class SecurityKeyWhitelist
         if (string.IsNullOrWhiteSpace(network) || ipAddress == null)
             return false;
 
-        try
-        {
-            // Split the network string into base IP and prefix length (e.g., "192.168.1.0/24")
-            var parts = network.Split('/');
-            if (parts.Length != 2)
-                return false;
-
-            // Try to parse the base IP address
-            if (!IPAddress.TryParse(parts[0], out var baseIp))
-                return false;
-
-            // Try to parse the prefix length (number of leading bits in the mask)
-            if (!int.TryParse(parts[1], out int prefixLength))
-                return false;
-
-            var baseBytes = baseIp.GetAddressBytes();
-            var remoteBytes = ipAddress.GetAddressBytes();
-
-            // Ensure both IPs are of the same address family (IPv4/IPv6)
-            if (baseBytes.Length != remoteBytes.Length)
-                return false;
-
-            // Compare the bytes covered by the prefix
-            int bytes = prefixLength / 8;
-            int bits = prefixLength % 8;
-
-            for (int i = 0; i < bytes; i++)
-            {
-                if (baseBytes[i] != remoteBytes[i])
-                    return false;
-            }
-
-            // If there are remaining bits, compare them using a mask
-            if (bits > 0)
-            {
-                int mask = (byte)~(0xFF >> bits);
-                if ((baseBytes[bytes] & mask) != (remoteBytes[bytes] & mask))
-                    return false;
-            }
-
-            // All relevant bits match, IP is in network
-            return true;
-        }
-        catch
-        {
-            // If parsing fails, treat as not in network
-            return false;
-        }
+        return TryParseNetwork(network, out var parsed)
+            && NetworkContains(parsed, ipAddress);
     }
+
+    /// <summary>
+    /// Parses an IP address, converting IPv4-mapped IPv6 addresses to IPv4.
+    /// </summary>
+    internal static bool TryParseAddress(string? value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? address)
+    {
+        address = null;
+
+        if (string.IsNullOrWhiteSpace(value) || !IPAddress.TryParse(value.AsSpan().Trim(), out var parsed))
+            return false;
+
+        address = Normalize(parsed);
+        return true;
+    }
+
+    /// <summary>
+    /// Parses a network in CIDR notation (e.g., <c>192.168.1.0/24</c>).
+    /// </summary>
+    /// <remarks>
+    /// The prefix length must be between zero and the number of bits in the address. Host bits set in the
+    /// base address are ignored, so <c>192.168.1.5/24</c> is treated as <c>192.168.1.0/24</c>.
+    /// </remarks>
+    internal static bool TryParseNetwork(string? value, out IPNetwork network)
+    {
+        network = default;
+
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var span = value.AsSpan().Trim();
+        var separator = span.IndexOf('/');
+        if (separator <= 0)
+            return false;
+
+        if (!IPAddress.TryParse(span[..separator].Trim(), out var baseAddress))
+            return false;
+
+        if (!int.TryParse(span[(separator + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var prefixLength))
+            return false;
+
+        // An IPv4-mapped network such as ::ffff:10.0.0.0/104 is the IPv4 network 10.0.0.0/8, the same way
+        // TryParseAddress converts a mapped address, so it also matches clients reported as plain IPv4.
+        if (baseAddress.IsIPv4MappedToIPv6 && prefixLength >= 96)
+        {
+            baseAddress = baseAddress.MapToIPv4();
+            prefixLength -= 96;
+        }
+
+        var bytes = baseAddress.GetAddressBytes();
+        if (prefixLength < 0 || prefixLength > bytes.Length * 8)
+            return false;
+
+        // clear host bits, IPNetwork requires a canonical base address
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var remainingBits = prefixLength - (i * 8);
+            if (remainingBits >= 8)
+                continue;
+
+            bytes[i] = remainingBits <= 0
+                ? (byte)0
+                : (byte)(bytes[i] & (0xFF << (8 - remainingBits)));
+        }
+
+        network = new IPNetwork(new IPAddress(bytes), prefixLength);
+        return true;
+    }
+
+    /// <summary>
+    /// Converts an IPv4-mapped IPv6 address (e.g., <c>::ffff:10.0.0.1</c>) to its IPv4 form.
+    /// Dual-stack listeners report IPv4 clients this way.
+    /// </summary>
+    internal static IPAddress Normalize(IPAddress ipAddress)
+        => ipAddress.IsIPv4MappedToIPv6 ? ipAddress.MapToIPv4() : ipAddress;
+
+    internal static bool IsUnspecified(IPAddress ipAddress)
+        => ipAddress.Equals(IPAddress.Any) || ipAddress.Equals(IPAddress.IPv6Any);
+
+    internal static bool NetworkContains(IPNetwork network, IPAddress ipAddress)
+        => network.Contains(ipAddress)
+        || (ipAddress.IsIPv4MappedToIPv6 && network.Contains(ipAddress.MapToIPv4()));
 }

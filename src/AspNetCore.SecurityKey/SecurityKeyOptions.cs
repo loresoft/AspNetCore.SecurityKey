@@ -41,11 +41,13 @@ public class SecurityKeyOptions
     public string ConfigurationName { get; set; } = "SecurityKey";
 
     /// <summary>
-    /// Gets or sets the <see cref="IEqualityComparer{String}"/> used to compare security API keys for validation.
+    /// This property is not used.
     /// </summary>
-    /// <value>
-    /// The key comparer used for API key validation. Default is <see cref="StringComparer.OrdinalIgnoreCase"/>.
-    /// </value>
+    /// <remarks>
+    /// Security API keys are always compared with an exact, case-sensitive, fixed-time comparison to prevent
+    /// timing attacks. Setting this property has no effect.
+    /// </remarks>
+    [Obsolete("KeyComparer is not used. Security API keys are always compared with an exact, case-sensitive, fixed-time comparison.")]
     public IEqualityComparer<string> KeyComparer { get; set; } = StringComparer.OrdinalIgnoreCase;
 
     /// <summary>

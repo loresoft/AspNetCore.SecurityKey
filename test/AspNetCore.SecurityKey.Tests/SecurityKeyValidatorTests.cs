@@ -153,12 +153,100 @@ public class SecurityKeyValidatorTests
     }
 
     [Fact]
+    public async Task Validate_RequiresKey_EvenWhenIpAllowed()
+    {
+        var securityKeyOptions = new SecurityKeyOptions();
+
+        var settings = new Dictionary<string, string?>
+        {
+            [$"{securityKeyOptions.ConfigurationName}:AllowedKeys:0"] = "valid-key",
+            [$"{securityKeyOptions.ConfigurationName}:AllowedAddresses:0"] = "192.168.1.100",
+            [$"{securityKeyOptions.ConfigurationName}:AllowedNetworks:0"] = "10.0.0.0/8"
+        };
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings)
+            .Build();
+
+        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        var logger = NullLoggerFactory.Instance.CreateLogger<SecurityKeyValidator>();
+        var validator = new SecurityKeyValidator(configuration, options, logger);
+
+        var ct = TestContext.Current.CancellationToken;
+
+        Assert.False(await validator.Validate(null, IPAddress.Parse("192.168.1.100"), cancellationToken: ct));
+        Assert.False(await validator.Validate("", IPAddress.Parse("10.1.2.3"), cancellationToken: ct));
+        Assert.False(await validator.Validate("   ", IPAddress.Parse("10.1.2.3"), cancellationToken: ct));
+
+        var identity = await validator.Authenticate(null, IPAddress.Parse("192.168.1.100"), cancellationToken: ct);
+        Assert.False(identity.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task ValidateSecurityKey_IgnoresBlankConfiguredValues()
+    {
+        var securityKeyOptions = new SecurityKeyOptions();
+
+        var settings = new Dictionary<string, string?>
+        {
+            [$"{securityKeyOptions.ConfigurationName}:AllowedKeys:0"] = "",
+            [$"{securityKeyOptions.ConfigurationName}:AllowedKeys:1"] = "   ",
+            [$"{securityKeyOptions.ConfigurationName}:AllowedKeys:2"] = "valid-key"
+        };
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings)
+            .Build();
+
+        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        var logger = NullLoggerFactory.Instance.CreateLogger<SecurityKeyValidator>();
+        var validator = new SecurityKeyValidator(configuration, options, logger);
+
+        var ct = TestContext.Current.CancellationToken;
+
+        Assert.False(await validator.Validate("", cancellationToken: ct));
+        Assert.False(await validator.Validate("   ", cancellationToken: ct));
+        Assert.True(await validator.Validate("valid-key", cancellationToken: ct));
+    }
+
+    [Fact]
+    public async Task ValidateSecurityKey_TrimsConfiguredValues()
+    {
+        var securityKeyOptions = new SecurityKeyOptions();
+        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        var logger = NullLoggerFactory.Instance.CreateLogger<SecurityKeyValidator>();
+        var ct = TestContext.Current.CancellationToken;
+
+        var arrayConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{securityKeyOptions.ConfigurationName}:AllowedKeys:0"] = "  array-key  "
+            })
+            .Build();
+
+        var arrayValidator = new SecurityKeyValidator(arrayConfiguration, options, logger);
+
+        Assert.True(await arrayValidator.Validate("array-key", cancellationToken: ct));
+        Assert.False(await arrayValidator.Validate("  array-key  ", cancellationToken: ct));
+
+        var legacyConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [securityKeyOptions.ConfigurationName] = " legacy-key ;; , other-key "
+            })
+            .Build();
+
+        var legacyValidator = new SecurityKeyValidator(legacyConfiguration, options, logger);
+
+        Assert.True(await legacyValidator.Validate("legacy-key", cancellationToken: ct));
+        Assert.True(await legacyValidator.Validate("other-key", cancellationToken: ct));
+        Assert.False(await legacyValidator.Validate(" legacy-key ", cancellationToken: ct));
+    }
+
+    [Fact]
     public async Task ValidateSecurityKey_CaseSensitive()
     {
-        var securityKeyOptions = new SecurityKeyOptions()
-        {
-            KeyComparer = StringComparer.InvariantCulture
-        };
+        var securityKeyOptions = new SecurityKeyOptions();
 
         var settings = new Dictionary<string, string?>
         {
