@@ -2,6 +2,8 @@ using System.Security.Claims;
 
 using AspNetCore.SecurityKey;
 
+using Microsoft.AspNetCore.HttpOverrides;
+
 using Sample.Shared;
 
 using Scalar.AspNetCore;
@@ -14,9 +16,6 @@ public static class Program
     {
         var builder = WebApplication.CreateBuilder(args);
 
-        // proxies allowed to report the client address, from the "ForwardedHeaders" section
-        builder.Services.ConfigureForwardedHeaders();
-
         // registers the "SecurityKey" scheme and the services used by the endpoint filter,
         // with an extractor that also accepts "Authorization: Bearer {key}"
         builder.Services
@@ -26,6 +25,16 @@ public static class Program
         builder.Services.AddAuthorization();
 
         builder.Services.AddOpenApi();
+
+        // needed do to load balancer and reverse proxy in front of the app service
+        builder.Services
+            .Configure<ForwardedHeadersOptions>(options =>
+            {
+                options.ForwardedHeaders = ForwardedHeaders.All;
+                options.KnownIPNetworks.Clear();
+                options.KnownProxies.Clear();
+                options.AllowedHosts.Clear();
+            });
 
         var app = builder.Build();
 

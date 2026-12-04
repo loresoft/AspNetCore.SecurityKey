@@ -34,7 +34,7 @@ AspNetCore.SecurityKey provides a complete API key authentication solution for A
 - **Multiple Input Sources** - API keys via headers, query parameters, or cookies
 - **Flexible Authentication** - Works with ASP.NET Core's built-in authentication or as standalone middleware
 - **IP Restrictions for API Keys** - Limit where valid API keys can be used by IP address and network range (IPv4 and IPv6)
-- **Cloudflare and Proxy Support** - Works with `UseForwardedHeaders()` to use the real client IP behind Cloudflare or a proxy, with `ConfigureForwardedHeaders()` to load its settings from configuration
+- **Cloudflare and Proxy Support** - Works with `UseForwardedHeaders()` to use the real client IP behind Cloudflare or a proxy
 - **Extensible Design** - Custom validation and extraction logic support
 - **Rich Integration** - Controller attributes, middleware, and minimal API support
 - **OpenTelemetry Support** - Built-in activities, metrics, tags, and exception events for authentication diagnostics
@@ -206,13 +206,18 @@ builder.Services.AddSecurityKey(options =>
     // Claims configuration
     options.ClaimNameType = ClaimTypes.Name;
     options.ClaimRoleType = ClaimTypes.Role;
-    
+    options.ClaimIpAddressType = "ipaddr";
+    options.ClaimAuthenticationMethodType = ClaimTypes.AuthenticationMethod;
+    options.ClaimAuthenticationInstantType = ClaimTypes.AuthenticationInstant;
+
     // Optional caching for performance
     options.CacheTime = TimeSpan.FromMinutes(5);
 });
 ```
 
-> `SecurityKeyOptions.KeyComparer` is obsolete and has no effect. Keys are always compared with an exact, case-sensitive, fixed-time comparison to prevent timing attacks.
+Security API keys are always compared with an exact, case-sensitive, fixed-time comparison to prevent timing attacks; this is not configurable.
+
+The default `SecurityKeyValidator` identity always includes a name claim (`ClaimNameType`). It also adds an authentication method claim (`ClaimAuthenticationMethodType`) set to the scheme used, an authentication instant claim (`ClaimAuthenticationInstantType`) set to the UTC time of authentication, and, when an IP address is supplied to `Authenticate`, an IP address claim (`ClaimIpAddressType`) set to the caller's address. The `ipaddr` and `ClaimTypes.AuthenticationMethod`/`ClaimTypes.AuthenticationInstant` defaults match the claim names Microsoft Entra ID and WIF use for the same values.
 
 ## IP Address Restrictions
 
@@ -299,11 +304,19 @@ IP restrictions use `HttpContext.Connection.RemoteIpAddress`. The library never 
 
 Behind Cloudflare, a load balancer, or a reverse proxy, every request reaches the application from the proxy's address. Use the ASP.NET Core [forwarded headers middleware](https://learn.microsoft.com/aspnet/core/host-and-deploy/proxy-load-balancer). For requests that come from one of your known proxies, it replaces the connection address with the client address the proxy reports. The IP restrictions on API keys and the rest of the application (logging, rate limiting) then all see the real client address.
 
-`ConfigureForwardedHeaders()` loads the middleware's settings from configuration:
+Configure `ForwardedHeadersOptions` with your proxies, then add the middleware:
 
 ```csharp
-// reads the "ForwardedHeaders" configuration section
-builder.Services.ConfigureForwardedHeaders();
+using System.Net;
+using Microsoft.AspNetCore.HttpOverrides;
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+
+    // the reverse proxy or load balancer in front of the application
+    options.KnownProxies.Add(IPAddress.Parse("10.0.0.2"));
+});
 
 var app = builder.Build();
 
@@ -315,37 +328,49 @@ app.UseForwardedHeaders();
 
 Cloudflare sends the visitor's address in the `CF-Connecting-IP` header. Trust it only from Cloudflare's own ranges:
 
+```csharp
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardedForHeaderName = "CF-Connecting-IP";
+
+    string[] cloudflareRanges =
+    [
+        // Cloudflare IPv4 ranges
+        "173.245.48.0/20",
+        "103.21.244.0/22",
+        "103.22.200.0/22",
+        "103.31.4.0/22",
+        "141.101.64.0/18",
+        "108.162.192.0/18",
+        "190.93.240.0/20",
+        "188.114.96.0/20",
+        "197.234.240.0/22",
+        "198.41.128.0/17",
+        "162.158.0.0/15",
+        "104.16.0.0/13",
+        "104.24.0.0/14",
+        "172.64.0.0/13",
+        "131.0.72.0/22",
+        // Cloudflare IPv6 ranges
+        "2400:cb00::/32",
+        "2606:4700::/32",
+        "2803:f800::/32",
+        "2405:b500::/32",
+        "2405:8100::/32",
+        "2a06:98c0::/29",
+        "2c0f:f248::/32",
+    ];
+
+    foreach (var range in cloudflareRanges)
+        options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(range));
+});
+```
+
+The API key's own restrictions stay in configuration:
+
 ```json
 {
-  "ForwardedHeaders": {
-    "ForwardedForHeaderName": "CF-Connecting-IP",
-    "KnownNetworks": [
-      // Cloudflare IPv4 ranges
-      "173.245.48.0/20",
-      "103.21.244.0/22",
-      "103.22.200.0/22",
-      "103.31.4.0/22",
-      "141.101.64.0/18",
-      "108.162.192.0/18",
-      "190.93.240.0/20",
-      "188.114.96.0/20",
-      "197.234.240.0/22",
-      "198.41.128.0/17",
-      "162.158.0.0/15",
-      "104.16.0.0/13",
-      "104.24.0.0/14",
-      "172.64.0.0/13",
-      "131.0.72.0/22",
-      // Cloudflare IPv6 ranges
-      "2400:cb00::/32",
-      "2606:4700::/32",
-      "2803:f800::/32",
-      "2405:b500::/32",
-      "2405:8100::/32",
-      "2a06:98c0::/29",
-      "2c0f:f248::/32"
-    ]
-  },
   "SecurityKey": {
     "AllowedKeys": ["partner-api-key"],
     "AllowedNetworks": ["198.51.100.0/24"]     // partner's real addresses, not Cloudflare's
@@ -355,28 +380,26 @@ Cloudflare sends the visitor's address in the `CF-Connecting-IP` header. Trust i
 
 > The ranges above are Cloudflare's list at the time of writing. Copy the current list from [cloudflare.com/ips](https://www.cloudflare.com/ips/) (also at `https://api.cloudflare.com/client/v4/ips`) and review it periodically. A range missing from the list only makes requests from it use the edge address. A range that is no longer Cloudflare's lets whoever owns it set any client address, so remove retired ranges.
 
-If the site is published through **Cloudflare Tunnel** (`cloudflared`), requests reach the application from the `cloudflared` process, not from Cloudflare's ranges. List that address instead, for example `"KnownProxies": ["127.0.0.1"]` when it runs on the same machine.
+If the site is published through **Cloudflare Tunnel** (`cloudflared`), requests reach the application from the `cloudflared` process, not from Cloudflare's ranges. List that address instead, for example `options.KnownProxies.Add(IPAddress.Parse("10.0.0.5"))`. When it runs on the same machine, the loopback defaults already cover it.
 
-#### Forwarded Headers Settings
+#### Forwarded Headers Options
 
-All keys are optional.
+The main `ForwardedHeadersOptions` settings:
 
-| Key                                                                                | Description                                                       | Default                          |
-| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------- |
-| `ForwardedHeaders`                                                                 | Headers to process, such as `XForwardedFor, XForwardedProto`      | `XForwardedFor, XForwardedProto` |
-| `ForwardedForHeaderName`                                                           | Header with the client address, `CF-Connecting-IP` for Cloudflare | `X-Forwarded-For`                |
-| `ForwardLimit`                                                                     | Number of proxy hops to process. `null` removes the limit         | `1`                              |
-| `KnownProxies`                                                                     | Proxy IP addresses                                                | `::1`                            |
-| `KnownNetworks` or `KnownIPNetworks`                                               | Proxy networks in CIDR notation                                   | `127.0.0.0/8`                    |
-| `AllowedHosts`                                                                     | Allowed values for the forwarded host header                      | any                              |
-| `RequireHeaderSymmetry`                                                            | Require the same number of entries in every processed header      | `false`                          |
-| `ForwardedProtoHeaderName`, `ForwardedHostHeaderName`, `ForwardedPrefixHeaderName` | Other header names                                                | ASP.NET Core defaults            |
+| Option                                                                             | Description                                                       | Default               |
+| ---------------------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------- |
+| `ForwardedHeaders`                                                                 | Headers to process, such as `XForwardedFor \| XForwardedProto`    | `None`                |
+| `ForwardedForHeaderName`                                                           | Header with the client address, `CF-Connecting-IP` for Cloudflare | `X-Forwarded-For`     |
+| `ForwardLimit`                                                                     | Number of proxy hops to process. `null` removes the limit         | `1`                   |
+| `KnownProxies`                                                                     | Proxy IP addresses                                                | `::1`                 |
+| `KnownIPNetworks`                                                                  | Proxy networks                                                    | `127.0.0.0/8`         |
+| `AllowedHosts`                                                                     | Allowed values for the forwarded host header                      | any                   |
+| `RequireHeaderSymmetry`                                                            | Require the same number of entries in every processed header      | `false`               |
+| `ForwardedProtoHeaderName`, `ForwardedHostHeaderName`, `ForwardedPrefixHeaderName` | Other header names                                                | ASP.NET Core defaults |
 
-- Lists accept a JSON array or a comma or semicolon separated string, which is convenient for environment variables
-- Configured proxies and networks are added to the ASP.NET Core loopback defaults
-- An invalid value stops the application at startup with a message naming the setting
-- Without a `ForwardedHeaders` section, nothing is configured
-- Use another section with `ConfigureForwardedHeaders("Hosting:Proxies")` or `ConfigureForwardedHeaders(builder.Configuration.GetSection("Hosting:Proxies"))`, and add values in code with `builder.Services.Configure<ForwardedHeadersOptions>(...)`
+- `ForwardedHeaders` defaults to `None`, so the middleware does nothing until it is set
+- Proxies and networks you add are kept alongside the ASP.NET Core loopback defaults
+- To keep proxy addresses in configuration, read them yourself, for example `builder.Configuration.GetSection("Proxies").Get<string[]>()`, and parse them into `KnownProxies` or `KnownIPNetworks`
 
 #### How the Client Address Is Resolved
 
@@ -397,14 +420,14 @@ All keys are optional.
 
 Proxies can be chained. For Cloudflare in front of your own nginx, keep `X-Forwarded-For` (nginx appends to it), list both, and allow two hops:
 
-```json
+```csharp
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-  "ForwardedHeaders": {
-    "ForwardLimit": 2,
-    "KnownProxies": ["10.0.0.2"],               // nginx
-    "KnownNetworks": ["173.245.48.0/20"]        // plus the other Cloudflare ranges
-  }
-}
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 2;
+    options.KnownProxies.Add(IPAddress.Parse("10.0.0.2"));                       // nginx
+    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("173.245.48.0/20"));  // plus the other Cloudflare ranges
+});
 ```
 
 #### Keeping Visitors on the Proxy
@@ -416,7 +439,7 @@ The forwarded headers middleware stops a direct visitor from faking a client add
 > - Never clear `KnownProxies` and `KnownIPNetworks` to "trust everything". The `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` environment variable does exactly that, so don't use it when IP checks matter. The middleware would accept forwarded headers from any client, and anyone could choose the address used by IP checks.
 > - Keep proxy addresses out of `SecurityKey:AllowedAddresses` and `SecurityKey:AllowedNetworks`. A request the middleware does not resolve keeps the proxy's own address.
 
-> **Upgrading**: Earlier versions read the first `X-Forwarded-For` entry for the IP restrictions on API keys. Clients could set that value themselves. If you relied on it, add `UseForwardedHeaders()` with your proxies, for example through `ConfigureForwardedHeaders()`.
+> **Upgrading**: Earlier versions read the first `X-Forwarded-For` entry for the IP restrictions on API keys. Clients could set that value themselves. If you relied on it, add `UseForwardedHeaders()` with your proxies in `ForwardedHeadersOptions`.
 
 ### IP Address Considerations
 
@@ -949,7 +972,7 @@ builder.Services.AddOpenTelemetry()
 5. **IP Restrictions**: Restrict API keys to known networks with `SecurityKey:AllowedNetworks` when possible
 6. **Timing Attack Protection**: The library uses cryptographic operations to prevent timing attacks
 7. **Telemetry Hygiene**: Avoid recording raw API keys in custom telemetry tags or logs
-8. **Forwarded Headers**: Behind Cloudflare or another proxy, use `UseForwardedHeaders()` with the proxy as a known proxy or network, for example through `ConfigureForwardedHeaders()`. Keep the Cloudflare ranges current. Never clear the known proxies, and keep proxy addresses out of `SecurityKey:AllowedAddresses` and `SecurityKey:AllowedNetworks`
+8. **Forwarded Headers**: Behind Cloudflare or another proxy, use `UseForwardedHeaders()` with the proxy as a known proxy or network in `ForwardedHeadersOptions`. Keep the Cloudflare ranges current. Never clear the known proxies, and keep proxy addresses out of `SecurityKey:AllowedAddresses` and `SecurityKey:AllowedNetworks`
 
 ### Configuration Best Practices
 
@@ -1016,17 +1039,13 @@ Only the first registration of a validator is used. If an earlier `AddSecurityKe
 
 **Solution**: The addresses belong in the `SecurityKey` section next to `AllowedKeys`, see [IP Address Restrictions](#ip-address-restrictions). Behind Cloudflare or another proxy, use the [forwarded headers middleware](#behind-cloudflare-or-a-reverse-proxy) so the real client address is used:
 
-```json
-{
-  "ForwardedHeaders": {
-    "ForwardedForHeaderName": "CF-Connecting-IP",
-    "KnownNetworks": ["173.245.48.0/20", "2400:cb00::/32"]   // all current Cloudflare ranges
-  }
-}
-```
-
 ```csharp
-builder.Services.ConfigureForwardedHeaders();
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardedForHeaderName = "CF-Connecting-IP";
+    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("173.245.48.0/20")); // plus all other current Cloudflare ranges
+});
 
 var app = builder.Build();
 app.UseForwardedHeaders(); // Must be before UseSecurityKey(), UseAuthentication(), and UseAuthorization()
@@ -1036,7 +1055,7 @@ Invalid address and network entries are logged as warnings at startup, and every
 
 **Issue**: Behind Cloudflare, IP checks see Cloudflare addresses instead of the visitor's
 
-**Solution**: Use `UseForwardedHeaders()` with `"ForwardedForHeaderName": "CF-Connecting-IP"` and every current Cloudflare range from [cloudflare.com/ips](https://www.cloudflare.com/ips/) in `KnownNetworks` (see [Cloudflare](#cloudflare)). A request from a range missing from the list keeps the Cloudflare edge address. With Cloudflare Tunnel, list the `cloudflared` address in `KnownProxies` instead. Do not use `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, which trusts forwarded headers from any client.
+**Solution**: Use `UseForwardedHeaders()` with `ForwardedForHeaderName = "CF-Connecting-IP"` and every current Cloudflare range from [cloudflare.com/ips](https://www.cloudflare.com/ips/) in `KnownIPNetworks` (see [Cloudflare](#cloudflare)). A request from a range missing from the list keeps the Cloudflare edge address. With Cloudflare Tunnel, list the `cloudflared` address in `KnownProxies` instead. Do not use `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`, which trusts forwarded headers from any client.
 
 ### Debug Logging
 

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -417,6 +418,115 @@ public class SecurityKeyValidatorTests
         var nameClaim = identity.FindFirst(securityKeyOptions.ClaimNameType);
         Assert.NotNull(nameClaim);
         Assert.Equal("SecurityKey", nameClaim.Value);
+
+        var authenticationMethodClaim = identity.FindFirst(securityKeyOptions.ClaimAuthenticationMethodType);
+        Assert.NotNull(authenticationMethodClaim);
+        Assert.Equal(securityKeyOptions.AuthenticationScheme, authenticationMethodClaim.Value);
+
+        var authenticationInstantClaim = identity.FindFirst(securityKeyOptions.ClaimAuthenticationInstantType);
+        Assert.NotNull(authenticationInstantClaim);
+        Assert.Equal(ClaimValueTypes.DateTime, authenticationInstantClaim.ValueType);
+
+        var ipAddressClaim = identity.FindFirst(securityKeyOptions.ClaimIpAddressType);
+        Assert.NotNull(ipAddressClaim);
+        Assert.Equal(IPAddress.None.ToString(), ipAddressClaim.Value);
+    }
+
+    [Fact]
+    public async Task Authenticate_ValidKeyWithIpAddress_IncludesIpAddressClaim()
+    {
+        var securityKeyOptions = new SecurityKeyOptions();
+
+        var settings = new Dictionary<string, string?>
+        {
+            [securityKeyOptions.ConfigurationName] = "valid-key"
+        };
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings)
+            .Build();
+
+        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        var logger = NullLoggerFactory.Instance.CreateLogger<SecurityKeyValidator>();
+        var validator = new SecurityKeyValidator(configuration, options, logger);
+
+        var ct = TestContext.Current.CancellationToken;
+
+        var identity = await validator.Authenticate("valid-key", IPAddress.Parse("192.168.1.100"), cancellationToken: ct);
+
+        Assert.True(identity.IsAuthenticated);
+
+        var ipAddressClaim = identity.FindFirst(securityKeyOptions.ClaimIpAddressType);
+        Assert.NotNull(ipAddressClaim);
+        Assert.Equal("192.168.1.100", ipAddressClaim.Value);
+    }
+
+    [Fact]
+    public async Task Authenticate_ValidKeyWithScheme_UsesSchemeForAuthenticationMethodClaim()
+    {
+        var securityKeyOptions = new SecurityKeyOptions();
+
+        var settings = new Dictionary<string, string?>
+        {
+            [securityKeyOptions.ConfigurationName] = "valid-key"
+        };
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings)
+            .Build();
+
+        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        var logger = NullLoggerFactory.Instance.CreateLogger<SecurityKeyValidator>();
+        var validator = new SecurityKeyValidator(configuration, options, logger);
+
+        var ct = TestContext.Current.CancellationToken;
+
+        var identity = await validator.Authenticate("valid-key", scheme: "CustomScheme", cancellationToken: ct);
+
+        Assert.True(identity.IsAuthenticated);
+        Assert.Equal("CustomScheme", identity.AuthenticationType);
+
+        var authenticationMethodClaim = identity.FindFirst(securityKeyOptions.ClaimAuthenticationMethodType);
+        Assert.NotNull(authenticationMethodClaim);
+        Assert.Equal("CustomScheme", authenticationMethodClaim.Value);
+    }
+
+    [Fact]
+    public async Task Authenticate_ValidKey_IncludesAuthenticationInstantClaim()
+    {
+        var securityKeyOptions = new SecurityKeyOptions();
+
+        var settings = new Dictionary<string, string?>
+        {
+            [securityKeyOptions.ConfigurationName] = "valid-key"
+        };
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings)
+            .Build();
+
+        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        var logger = NullLoggerFactory.Instance.CreateLogger<SecurityKeyValidator>();
+        var validator = new SecurityKeyValidator(configuration, options, logger);
+
+        var ct = TestContext.Current.CancellationToken;
+
+        var before = DateTime.UtcNow;
+        var identity = await validator.Authenticate("valid-key", cancellationToken: ct);
+        var after = DateTime.UtcNow;
+
+        Assert.True(identity.IsAuthenticated);
+
+        var authenticationInstantClaim = identity.FindFirst(securityKeyOptions.ClaimAuthenticationInstantType);
+        Assert.NotNull(authenticationInstantClaim);
+        Assert.Equal(ClaimValueTypes.DateTime, authenticationInstantClaim.ValueType);
+
+        var authenticationInstant = DateTime.Parse(
+            authenticationInstantClaim.Value,
+            null,
+            System.Globalization.DateTimeStyles.RoundtripKind);
+
+        Assert.InRange(authenticationInstant, before.AddSeconds(-1), after.AddSeconds(1));
     }
 
     [Fact]

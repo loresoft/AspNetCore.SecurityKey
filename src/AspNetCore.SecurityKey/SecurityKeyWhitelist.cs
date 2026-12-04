@@ -195,11 +195,17 @@ public static class SecurityKeyWhitelist
     /// <summary>
     /// Parses an IP address, converting IPv4-mapped IPv6 addresses to IPv4.
     /// </summary>
-    internal static bool TryParseAddress(string? value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? address)
+    internal static bool TryParseAddress(
+        string? value,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? address)
     {
         address = null;
 
-        if (string.IsNullOrWhiteSpace(value) || !IPAddress.TryParse(value.AsSpan().Trim(), out var parsed))
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var span = value.AsSpan().Trim();
+        if (!IPAddress.TryParse(span, out var parsed))
             return false;
 
         address = Normalize(parsed);
@@ -213,7 +219,9 @@ public static class SecurityKeyWhitelist
     /// The prefix length must be between zero and the number of bits in the address. Host bits set in the
     /// base address are ignored, so <c>192.168.1.5/24</c> is treated as <c>192.168.1.0/24</c>.
     /// </remarks>
-    internal static bool TryParseNetwork(string? value, out IPNetwork network)
+    internal static bool TryParseNetwork(
+        string? value,
+        out IPNetwork network)
     {
         network = default;
 
@@ -255,7 +263,9 @@ public static class SecurityKeyWhitelist
                 : (byte)(bytes[i] & (0xFF << (8 - remainingBits)));
         }
 
-        network = new IPNetwork(new IPAddress(bytes), prefixLength);
+        IPAddress ipAddress = new(bytes);
+        network = new IPNetwork(ipAddress, prefixLength);
+
         return true;
     }
 

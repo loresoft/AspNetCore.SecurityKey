@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
@@ -42,8 +43,6 @@ public class SecurityKeyValidator : ISecurityKeyValidator
     // at startup also avoids re-encoding configured values on every request.
     private readonly SecretList _allowedKeys;
 
-    private readonly Claim[] _claims;
-
     /// <summary>
     /// Initializes a new instance of the <see cref="SecurityKeyValidator"/> class.
     /// </summary>
@@ -61,9 +60,6 @@ public class SecurityKeyValidator : ISecurityKeyValidator
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _securityKeyOptions = securityKeyOptions?.Value ?? throw new ArgumentNullException(nameof(securityKeyOptions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-
-        // cache claims
-        _claims = [new Claim(_securityKeyOptions.ClaimNameType, "SecurityKey")];
 
         var loaded = GetConfiguration();
         _allowedKeys = loaded.AllowedKeys;
@@ -92,11 +88,25 @@ public class SecurityKeyValidator : ISecurityKeyValidator
         if (!isValid)
             return new ClaimsIdentity();
 
+        var name = _securityKeyOptions.ConfigurationName;
+        var address = ipAddress ?? IPAddress.None;
+        var authenticationType = scheme ?? _securityKeyOptions.AuthenticationScheme;
+        var authenticationInstant = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+
+        // cache claims
+        Claim[] claims = [
+            new Claim(_securityKeyOptions.ClaimNameType, name),
+            new Claim(_securityKeyOptions.ClaimIpAddressType, address.ToString()),
+            new Claim(_securityKeyOptions.ClaimAuthenticationMethodType, authenticationType),
+            new Claim(_securityKeyOptions.ClaimAuthenticationInstantType, authenticationInstant, ClaimValueTypes.DateTime)
+        ];
+
         return new ClaimsIdentity(
-            claims: _claims,
-            authenticationType: scheme ?? _securityKeyOptions.AuthenticationScheme,
+            claims: claims,
+            authenticationType: authenticationType,
             nameType: _securityKeyOptions.ClaimNameType,
-            roleType: _securityKeyOptions.ClaimRoleType);
+            roleType: _securityKeyOptions.ClaimRoleType
+        );
     }
 
     /// <summary>
@@ -131,7 +141,7 @@ public class SecurityKeyValidator : ISecurityKeyValidator
 
     // Validators registered for an authentication scheme are scoped, so one can be created for every request.
     // Parsed configuration is shared per IConfiguration instance and only rebuilt after a configuration reload.
-    private static readonly ConditionalWeakTable<IConfiguration, ConcurrentDictionary<string, LoadedConfiguration>> ConfigurationCache = new();
+    private static readonly ConditionalWeakTable<IConfiguration, ConcurrentDictionary<string, LoadedConfiguration>> ConfigurationCache = [];
 
     private LoadedConfiguration GetConfiguration()
     {
