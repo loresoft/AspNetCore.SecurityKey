@@ -110,192 +110,6 @@ public class SecurityKeyExtractorTests
     }
 
     [Fact]
-    public void GetRemoteAddress_FromXForwardedForSingleIp_ReturnsXForwardedForValue()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "203.0.113.195");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("203.0.113.195"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForMultipleIPs_ReturnsFirstIp()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "203.0.113.195, 198.51.100.178, 192.168.1.1");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("10.0.0.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("203.0.113.195"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForIPv6_ReturnsIPv6Address()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "2001:db8::1");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("2001:db8::1"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForWithSpaces_ReturnsTrimmedFirstIp()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "  203.0.113.195  ,  198.51.100.178  ");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("203.0.113.195"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForInvalidIp_FallsBackToRemoteIpAddress()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "invalid-ip");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("192.168.1.1"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForEmptyHeader_FallsBackToRemoteIpAddress()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("192.168.1.1"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForWhitespaceHeader_FallsBackToRemoteIpAddress()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "   ");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("192.168.1.1"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForFirstIpInvalid_FallsBackToRemoteIpAddress()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "invalid-ip, 203.0.113.195");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("192.168.1.1"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForOnlyCommas_FallsBackToRemoteIpAddress()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", ",,");
-        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("192.168.1.1"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForWithoutRemoteIp_ReturnsXForwardedForValue()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "203.0.113.195");
-        // No RemoteIpAddress set
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("203.0.113.195"), remoteAddress);
-    }
-
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForInvalidWithoutRemoteIp_ReturnsNull()
-    {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Headers.Append("X-Forwarded-For", "invalid-ip");
-        // No RemoteIpAddress set
-
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
-
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
-
-        Assert.Null(remoteAddress);
-    }
-
-    [Fact]
     public void GetRemoteAddress_WithLoopbackAddresses_ReturnsLoopbackAddresses()
     {
         var securityKeyOptions = new SecurityKeyOptions();
@@ -321,21 +135,70 @@ public class SecurityKeyExtractorTests
         Assert.Equal(System.Net.IPAddress.IPv6Loopback, remoteAddress2);
     }
 
-    [Fact]
-    public void GetRemoteAddress_FromXForwardedForCaseInsensitive_ReturnsXForwardedForValue()
+    [Theory]
+    [InlineData("203.0.113.195")]
+    [InlineData("203.0.113.195, 198.51.100.178, 192.168.1.1")]
+    [InlineData("2001:db8::1")]
+    [InlineData("  203.0.113.195  ,  198.51.100.178  ")]
+    [InlineData("invalid-ip")]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(",,")]
+    public void GetRemoteAddress_IgnoresForwardedForHeader(string forwardedFor)
     {
-        var securityKeyOptions = new SecurityKeyOptions();
-        var options = new OptionsWrapper<SecurityKeyOptions>(securityKeyOptions);
+        // the forwarded headers middleware resolves proxies; the extractor never trusts the raw header
+        var options = new OptionsWrapper<SecurityKeyOptions>(new SecurityKeyOptions());
         var httpContext = new DefaultHttpContext();
-        // Test case insensitive header name
-        httpContext.Request.Headers.Append("x-forwarded-for", "203.0.113.195");
+        httpContext.Request.Headers.Append("x-forwarded-for", forwardedFor);
         httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.168.1.1");
 
-        var securityKeyExtractor = new SecurityKeyExtractor(options);
+        var remoteAddress = new SecurityKeyExtractor(options).GetRemoteAddress(httpContext);
 
-        var remoteAddress = securityKeyExtractor.GetRemoteAddress(httpContext);
+        Assert.Equal(System.Net.IPAddress.Parse("192.168.1.1"), remoteAddress);
+    }
 
-        Assert.NotNull(remoteAddress);
-        Assert.Equal(System.Net.IPAddress.Parse("203.0.113.195"), remoteAddress);
+    [Fact]
+    public void GetRemoteAddress_ForwardedForWithoutRemoteIp_ReturnsNull()
+    {
+        var options = new OptionsWrapper<SecurityKeyOptions>(new SecurityKeyOptions());
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Append("X-Forwarded-For", "203.0.113.195");
+
+        Assert.Null(new SecurityKeyExtractor(options).GetRemoteAddress(httpContext));
+    }
+
+    [Fact]
+    public void GetRemoteAddress_IgnoresClientAddressHeaders()
+    {
+        var options = new OptionsWrapper<SecurityKeyOptions>(new SecurityKeyOptions());
+        var httpContext = new DefaultHttpContext();
+        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("203.0.113.9");
+        httpContext.Request.Headers["X-Forwarded-For"] = "10.1.2.3";
+        httpContext.Request.Headers["CF-Connecting-IP"] = "10.1.2.4";
+
+        Assert.Equal(System.Net.IPAddress.Parse("203.0.113.9"), new SecurityKeyExtractor(options).GetRemoteAddress(httpContext));
+    }
+
+    [Fact]
+    public void DerivedExtractor_CanOverrideKeyOnly()
+    {
+        var extractor = new BearerKeyExtractor(new OptionsWrapper<SecurityKeyOptions>(new SecurityKeyOptions()));
+        var httpContext = new DefaultHttpContext();
+        httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("198.51.100.7");
+        httpContext.Request.Headers.Authorization = "Bearer abc";
+
+        Assert.Equal("abc", extractor.GetKey(httpContext));
+        Assert.Equal(System.Net.IPAddress.Parse("198.51.100.7"), extractor.GetRemoteAddress(httpContext));
+    }
+
+    private sealed class BearerKeyExtractor(IOptions<SecurityKeyOptions> options) : SecurityKeyExtractor(options)
+    {
+        public override string? GetKey(HttpContext? context)
+        {
+            var authorization = context?.Request.Headers.Authorization.ToString();
+            return authorization?.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) == true
+                ? authorization["Bearer ".Length..]
+                : base.GetKey(context);
+        }
     }
 }

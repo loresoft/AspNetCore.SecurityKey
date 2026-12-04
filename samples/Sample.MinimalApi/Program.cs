@@ -2,6 +2,8 @@ using System.Security.Claims;
 
 using AspNetCore.SecurityKey;
 
+using Microsoft.AspNetCore.HttpOverrides;
+
 using Sample.Shared;
 
 using Scalar.AspNetCore;
@@ -14,17 +16,28 @@ public static class Program
     {
         var builder = WebApplication.CreateBuilder(args);
 
+        // registers the "SecurityKey" scheme and the services used by the endpoint filter,
+        // with an extractor that also accepts "Authorization: Bearer {key}"
         builder.Services
             .AddAuthentication()
-            .AddSecurityKey();
+            .AddSecurityKey<SecurityKeyValidator, BearerSecurityKeyExtractor>();
 
         builder.Services.AddAuthorization();
 
-        builder.Services.AddSecurityKey();
-
         builder.Services.AddOpenApi();
 
+        // Register actual load balancer or reverse proxy addresses in KnownProxies or KnownIPNetworks.
+        builder.Services
+            .Configure<ForwardedHeadersOptions>(options =>
+            {
+                options.ForwardedHeaders = ForwardedHeaders.All;
+                options.AllowedHosts.Clear();
+            });
+
         var app = builder.Build();
+
+        // first, so every check below sees the client address instead of the proxy's
+        app.UseForwardedHeaders();
 
         app.UseHttpsRedirection();
 
@@ -51,6 +64,10 @@ public static class Program
                 };
             })
             .WithName("GetCurrentUser");
+
+        // public, shows the client address resolved by UseForwardedHeaders(), the address used by IP restrictions
+        app.MapGet("/client", (HttpContext context) => new { ClientAddress = context.Connection.RemoteIpAddress?.ToString() })
+            .WithName("GetClient");
 
         app.MapOpenApi();
         app.MapScalarApiReference();

@@ -79,7 +79,7 @@ internal sealed class SecurityKeyMiddleware
                 return;
             }
 
-            _logger.LogWarning("Invalid security key {SecurityKey} from IP {IPAddress}", securityKey, ipAddress);
+            SecurityKeyDiagnostics.LogInvalidSecurityKey(_logger, securityKey, ipAddress);
 
             SecurityKeyDiagnostics.CompleteAuthentication(
                 activity: activity,

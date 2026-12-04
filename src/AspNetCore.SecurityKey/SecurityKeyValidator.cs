@@ -1,4 +1,8 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,27 +10,38 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace AspNetCore.SecurityKey;
 
 /// <summary>
 /// Provides the default implementation for validating and authenticating security API keys.
-/// This validator retrieves valid keys from configuration, compares incoming keys using the configured comparer,
-/// and produces authentication identities for valid keys.
+/// This validator retrieves valid keys from configuration, compares incoming keys using an exact, case-sensitive,
+/// fixed-time comparison, and produces authentication identities for valid keys.
 /// </summary>
+/// <remarks>
+/// Its members are virtual, so a derived class can change one part, such as the identity
+/// <see cref="Authenticate"/> creates, and keep the configuration-based checks.
+/// </remarks>
 /// <seealso cref="AspNetCore.SecurityKey.ISecurityKeyValidator" />
 public class SecurityKeyValidator : ISecurityKeyValidator
 {
+    // Inputs up to this many UTF-8 bytes are encoded on the stack; larger ones use a pooled buffer.
+    private const int StackAllocThreshold = 256;
+
     private readonly IConfiguration _configuration;
     private readonly SecurityKeyOptions _securityKeyOptions;
     private readonly ILogger<SecurityKeyValidator> _logger;
 
-    private readonly string[] _allowedKeys;
-    private readonly string[] _allowedAddresses;
-    private readonly string[] _allowedNetworks;
-    private readonly ReadOnlyMemory<byte>[] _allowedKeyBytes;
+    // Restricts where API keys may be used (SecurityKey:AllowedAddresses / AllowedNetworks).
+    // When empty, API keys are accepted from any address.
+    private readonly IPAddressAllowList _keyAddressRestrictions;
 
-    private readonly Claim[] _claims;
+    // Keys are stored as pre-encoded UTF-8 bytes so they can be compared with
+    // CryptographicOperations.FixedTimeEquals, which runs in constant time to prevent
+    // timing attacks that could reveal a key one character at a time. Encoding once
+    // at startup also avoids re-encoding configured values on every request.
+    private readonly SecretList _allowedKeys;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SecurityKeyValidator"/> class.
@@ -46,11 +61,9 @@ public class SecurityKeyValidator : ISecurityKeyValidator
         _securityKeyOptions = securityKeyOptions?.Value ?? throw new ArgumentNullException(nameof(securityKeyOptions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-        // cache claims
-        _claims = [new Claim(_securityKeyOptions.ClaimNameType, "SecurityKey")];
-
-        // Initialize allowed keys, addresses, networks, and valid key bytes
-        (_allowedKeys, _allowedAddresses, _allowedNetworks, _allowedKeyBytes) = LoadConfiguration();
+        var loaded = GetConfiguration();
+        _allowedKeys = loaded.AllowedKeys;
+        _keyAddressRestrictions = loaded.KeyAddressRestrictions;
     }
 
     /// <summary>
@@ -64,18 +77,36 @@ public class SecurityKeyValidator : ISecurityKeyValidator
     /// A <see cref="ValueTask{ClaimsIdentity}"/> representing the result of the authentication.
     /// The returned <see cref="ClaimsIdentity"/> reflects the authenticated principal if the key is valid; otherwise, an empty identity.
     /// </returns>
-    public async ValueTask<ClaimsIdentity> Authenticate(string? value, IPAddress? ipAddress = null, string? scheme = null, CancellationToken cancellationToken = default)
+    public virtual async ValueTask<ClaimsIdentity> Authenticate(
+        string? value,
+        IPAddress? ipAddress = null,
+        string? scheme = null,
+        CancellationToken cancellationToken = default)
     {
         var isValid = await Validate(value, ipAddress, cancellationToken);
 
         if (!isValid)
             return new ClaimsIdentity();
 
+        var name = _securityKeyOptions.ConfigurationName;
+        var address = ipAddress ?? IPAddress.None;
+        var authenticationType = scheme ?? _securityKeyOptions.AuthenticationScheme;
+        var authenticationInstant = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+
+        // cache claims
+        Claim[] claims = [
+            new Claim(_securityKeyOptions.ClaimNameType, name),
+            new Claim(_securityKeyOptions.ClaimIpAddressType, address.ToString()),
+            new Claim(_securityKeyOptions.ClaimAuthenticationMethodType, authenticationType),
+            new Claim(_securityKeyOptions.ClaimAuthenticationInstantType, authenticationInstant, ClaimValueTypes.DateTime)
+        ];
+
         return new ClaimsIdentity(
-            claims: _claims,
-            authenticationType: scheme ?? _securityKeyOptions.AuthenticationScheme,
+            claims: claims,
+            authenticationType: authenticationType,
             nameType: _securityKeyOptions.ClaimNameType,
-            roleType: _securityKeyOptions.ClaimRoleType);
+            roleType: _securityKeyOptions.ClaimRoleType
+        );
     }
 
     /// <summary>
@@ -87,98 +118,160 @@ public class SecurityKeyValidator : ISecurityKeyValidator
     /// <returns>
     /// A <see cref="ValueTask{Boolean}"/> that resolves to <c>true</c> if the security API key is valid; otherwise, <c>false</c>.
     /// </returns>
-    public ValueTask<bool> Validate(string? value, IPAddress? ipAddress = null, CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// When <c>AllowedAddresses</c> or <c>AllowedNetworks</c> are configured under <see cref="SecurityKeyOptions.ConfigurationName"/>,
+    /// the key is only valid when <paramref name="ipAddress"/> also matches one of them.
+    /// </remarks>
+    public virtual ValueTask<bool> Validate(
+        string? value,
+        IPAddress? ipAddress = null,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(value))
             return ValueTask.FromResult(false);
 
-        if (!ValidateKey(value))
+        if (!_allowedKeys.Contains(value))
             return ValueTask.FromResult(false);
 
-        if (!ValidateIpAddress(ipAddress))
+        if (_keyAddressRestrictions.IsConfigured && !_keyAddressRestrictions.Contains(ipAddress))
             return ValueTask.FromResult(false);
 
         return ValueTask.FromResult(true);
     }
 
+    // Validators registered for an authentication scheme are scoped, so one can be created for every request.
+    // Parsed configuration is shared per IConfiguration instance and only rebuilt after a configuration reload.
+    private static readonly ConditionalWeakTable<IConfiguration, ConcurrentDictionary<string, LoadedConfiguration>> ConfigurationCache = [];
 
-    private bool ValidateIpAddress(IPAddress? ipAddress)
+    private LoadedConfiguration GetConfiguration()
     {
-        if (_allowedAddresses.Length == 0 && _allowedNetworks.Length == 0)
-            return true; // No restrictions on IP addresses
+        var cache = ConfigurationCache.GetValue(_configuration, static _ => new ConcurrentDictionary<string, LoadedConfiguration>());
+        var key = _securityKeyOptions.ConfigurationName;
 
-        return SecurityKeyWhitelist.IsIpAllowed(
-            ipAddress: ipAddress,
-            allowedAddresses: _allowedAddresses,
-            allowedNetworks: _allowedNetworks);
+        if (cache.TryGetValue(key, out var cached) && !cached.ReloadToken.HasChanged)
+            return cached;
+
+        // take the token before reading so a reload during loading is not missed
+        var reloadToken = _configuration.GetReloadToken();
+
+        var (allowedKeys, keyAddressRestrictions) = LoadKeyConfiguration();
+        var loaded = new LoadedConfiguration(reloadToken, allowedKeys, keyAddressRestrictions);
+
+        cache[key] = loaded;
+        LogConfiguration(loaded);
+
+        return loaded;
     }
 
-    private bool ValidateKey(string value)
+    private (SecretList allowedKeys, IPAddressAllowList keyAddressRestrictions) LoadKeyConfiguration()
     {
-        if (string.IsNullOrEmpty(value))
-            return false;
-
-        var valueBytes = Encoding.UTF8.GetBytes(value);
-        foreach (var validKey in _allowedKeyBytes)
-        {
-            // If the lengths do not match, skip this key
-            if (valueBytes.Length != validKey.Length)
-                continue;
-
-            // Use CryptographicOperations.FixedTimeEquals to prevent timing attacks
-            if (CryptographicOperations.FixedTimeEquals(valueBytes, validKey.Span))
-                return true;
-        }
-
-        return false;
-    }
-
-    private (string[] allowedKeys, string[] allowedAddresses, string[] allowedNetworks, ReadOnlyMemory<byte>[] allowedKeyBytes) LoadConfiguration()
-    {
-        string[] allowedKeys;
-        ReadOnlyMemory<byte>[] allowedKeyBytes;
-        string[] allowedAddresses;
-        string[] allowedNetworks;
+        string configurationName = _securityKeyOptions.ConfigurationName;
 
         // Check if the new format exists by looking for AllowedKeys section
-        string configurationName = _securityKeyOptions.ConfigurationName;
         var allowedKeysSection = _configuration.GetSection($"{configurationName}:AllowedKeys");
 
-        if (allowedKeysSection?.Exists() == true)
+        if (allowedKeysSection.Exists())
         {
-            allowedKeys = allowedKeysSection.Get<string[]>() ?? [];
-            allowedKeyBytes = ExtractKeyBytes(allowedKeys);
+            var allowedKeys = allowedKeysSection.Get<string[]>() ?? [];
+            var allowedAddresses = _configuration.GetSection($"{configurationName}:AllowedAddresses").Get<string[]>() ?? [];
+            var allowedNetworks = _configuration.GetSection($"{configurationName}:AllowedNetworks").Get<string[]>() ?? [];
 
-            allowedAddresses = _configuration.GetSection($"{configurationName}:AllowedAddresses").Get<string[]>() ?? [];
-            allowedNetworks = _configuration.GetSection($"{configurationName}:AllowedNetworks").Get<string[]>() ?? [];
-        }
-        else
-        {
-            // legacy format: single comma-separated string
-            var keys = _configuration.GetValue<string>(configurationName);
-            allowedKeys = keys?.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
-            allowedKeyBytes = ExtractKeyBytes(allowedKeys);
-
-            // No addresses or networks configured in legacy format
-            allowedAddresses = [];
-            allowedNetworks = [];
+            return (
+                SecretList.Create(allowedKeys),
+                IPAddressAllowList.Create(allowedAddresses, allowedNetworks, _logger, configurationName));
         }
 
-        if (allowedKeys.Length == 0)
-            _logger.LogWarning("No valid security API keys configured. Please set the '{ConfigurationName}' configuration key.", configurationName);
-        else
-            _logger.LogInformation("Loaded {Count} valid security API keys from configuration.", allowedKeys.Length);
-
-        return (allowedKeys, allowedAddresses, allowedNetworks, allowedKeyBytes);
+        // Legacy format: single comma or semicolon separated string, no IP restrictions.
+        var keys = _configuration.GetValue<string>(configurationName);
+        return (SecretList.Create(keys?.Split([',', ';']) ?? []), IPAddressAllowList.Empty);
     }
 
-    private static ReadOnlyMemory<byte>[] ExtractKeyBytes(string[] keys)
+    private void LogConfiguration(LoadedConfiguration loaded)
     {
-        var keyBytes = new ReadOnlyMemory<byte>[keys.Length];
+        var allowedKeys = loaded.AllowedKeys;
 
-        for (int i = 0; i < keys.Length; i++)
-            keyBytes[i] = Encoding.UTF8.GetBytes(keys[i]);
+        if (allowedKeys.Count > 0)
+            _logger.LogInformation("Loaded {Count} valid security API keys from configuration.", allowedKeys.Count);
+        else
+            _logger.LogWarning("No valid security API keys configured. Please set the '{ConfigurationName}' configuration key.", _securityKeyOptions.ConfigurationName);
+    }
 
-        return keyBytes;
+    private sealed record LoadedConfiguration(
+        IChangeToken ReloadToken,
+        SecretList AllowedKeys,
+        IPAddressAllowList KeyAddressRestrictions);
+
+    /// <summary>
+    /// A set of secrets stored as UTF-8 bytes and compared in fixed time.
+    /// </summary>
+    private sealed class SecretList
+    {
+        private readonly ReadOnlyMemory<byte>[] _values;
+        private readonly int _maxByteCount;
+
+        private SecretList(ReadOnlyMemory<byte>[] values)
+        {
+            _values = values;
+
+            foreach (var value in values)
+                _maxByteCount = Math.Max(_maxByteCount, value.Length);
+        }
+
+        public int Count => _values.Length;
+
+        public static SecretList Create(string[] values)
+        {
+            var bytes = new List<ReadOnlyMemory<byte>>(values.Length);
+
+            foreach (var value in values)
+            {
+                // blank entries can never match a request value
+                if (string.IsNullOrWhiteSpace(value))
+                    continue;
+
+                bytes.Add(Encoding.UTF8.GetBytes(value.Trim()));
+            }
+
+            return new SecretList([.. bytes]);
+        }
+
+        public bool Contains(string? value)
+        {
+            if (string.IsNullOrEmpty(value) || _values.Length == 0)
+                return false;
+
+            // Every UTF-16 char encodes to at least one UTF-8 byte, so a longer value cannot match.
+            // Rejecting it here avoids encoding oversized, attacker-supplied input.
+            if (value.Length > _maxByteCount)
+                return false;
+
+            var maxByteCount = Encoding.UTF8.GetMaxByteCount(value.Length);
+
+            byte[]? rented = null;
+            Span<byte> buffer = maxByteCount <= StackAllocThreshold
+                ? stackalloc byte[StackAllocThreshold]
+                : (rented = ArrayPool<byte>.Shared.Rent(maxByteCount));
+
+            var length = 0;
+            try
+            {
+                length = Encoding.UTF8.GetBytes(value, buffer);
+                var valueBytes = buffer[..length];
+
+                // compare against every value so the time taken does not reveal which one matched
+                var matched = false;
+                foreach (var allowed in _values)
+                    matched |= CryptographicOperations.FixedTimeEquals(valueBytes, allowed.Span);
+
+                return matched;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(buffer[..length]);
+
+                if (rented is not null)
+                    ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 }

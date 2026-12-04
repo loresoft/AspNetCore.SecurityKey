@@ -41,14 +41,6 @@ public class SecurityKeyOptions
     public string ConfigurationName { get; set; } = "SecurityKey";
 
     /// <summary>
-    /// Gets or sets the <see cref="IEqualityComparer{String}"/> used to compare security API keys for validation.
-    /// </summary>
-    /// <value>
-    /// The key comparer used for API key validation. Default is <see cref="StringComparer.OrdinalIgnoreCase"/>.
-    /// </value>
-    public IEqualityComparer<string> KeyComparer { get; set; } = StringComparer.OrdinalIgnoreCase;
-
-    /// <summary>
     /// Gets or sets the authentication scheme name used for security API key authentication.
     /// </summary>
     /// <value>
@@ -71,6 +63,39 @@ public class SecurityKeyOptions
     /// The claim type for user roles. Default is <see cref="ClaimTypes.Role"/>.
     /// </value>
     public string ClaimRoleType { get; set; } = ClaimTypes.Role;
+
+    /// <summary>
+    /// Gets or sets the claim type used to record the client IP address of the authenticated request.
+    /// </summary>
+    /// <value>
+    /// The claim type for the client IP address. Default is <c>ipaddr</c>.
+    /// </value>
+    /// <remarks>
+    /// This claim is always added. When no IP address is supplied to <see cref="ISecurityKeyValidator.Authenticate"/>,
+    /// its value is <see cref="System.Net.IPAddress.None"/> (<c>255.255.255.255</c>).
+    /// </remarks>
+    public string ClaimIpAddressType { get; set; } = "ipaddr";
+
+    /// <summary>
+    /// Gets or sets the claim type used to record the authentication method (scheme) used to authenticate the request.
+    /// </summary>
+    /// <value>
+    /// The claim type for the authentication method. Default is <see cref="ClaimTypes.AuthenticationMethod"/>.
+    /// </value>
+    public string ClaimAuthenticationMethodType { get; set; } = ClaimTypes.AuthenticationMethod;
+
+    /// <summary>
+    /// Gets or sets the claim type used to record the UTC instant at which the request was authenticated.
+    /// </summary>
+    /// <value>
+    /// The claim type for the authentication instant. Default is <see cref="ClaimTypes.AuthenticationInstant"/>.
+    /// </value>
+    /// <remarks>
+    /// This mirrors the claim WIF's <c>SecurityTokenDescriptor.AddAuthenticationClaims</c> adds alongside
+    /// <see cref="ClaimAuthenticationMethodType"/>. The value is the UTC time, formatted with the round-trip
+    /// ("o") specifier, and uses the <see cref="ClaimValueTypes.DateTime"/> value type.
+    /// </remarks>
+    public string ClaimAuthenticationInstantType { get; set; } = ClaimTypes.AuthenticationInstant;
 
     /// <summary>
     /// Gets or sets the duration for which claims are cached.

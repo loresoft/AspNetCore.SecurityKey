@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 
 namespace AspNetCore.SecurityKey.Tests;
 
+[Collection(DiagnosticsCollection.Name)]
 public class SecurityKeyDiagnosticsTests
 {
     private const string AuthenticationActivityName = "AspNetCore.SecurityKey.Authenticate";
@@ -145,6 +146,58 @@ public class SecurityKeyDiagnosticsTests
         Assert.Equal(Endpoint, failure.Tags[SecurityKeyDiagnostics.EndpointTagName]);
     }
 
+    [Fact]
+    public async Task HandleAuthenticateAsync_ErrorBeforeKeyIsRead_RecordsRequestDuration()
+    {
+        // no extractor is registered under this key, so resolving it throws before the key is read
+        var context = new SecurityKeyAuthenticationHandlerTestContext();
+        context.AuthenticationOptions.ProviderServiceKey = "missing";
+        context.HttpContext.Request.Headers.Append(context.Options.HeaderName, "valid-key");
+
+        var activities = await AuthenticateWithActivityListener(context);
+
+        var activity = Assert.Single(activities.Activities);
+        Assert.Equal(AuthenticationErrorFailureReason, GetTagValue(activity, SecurityKeyDiagnostics.AuthenticationFailureReasonTagName));
+        Assert.Contains(activity.Events, e => e.Name == "exception");
+
+        var measurements = await AuthenticateWithMeterListener(context);
+
+        var duration = Assert.Single(measurements, m => m.InstrumentName == SecurityKeyDiagnostics.AuthenticationDurationName);
+        Assert.InRange(duration.Value, 0, TimeSpan.FromMinutes(1).TotalMilliseconds);
+        Assert.Equal(Endpoint, duration.Tags[SecurityKeyDiagnostics.EndpointTagName]);
+    }
+
+    [Fact]
+    public async Task HandleAuthenticateAsync_ValidatorCancellation_ReturnsFailure()
+    {
+        // a validator's own timeout, not a request abort, is an authentication error rather than an unhandled exception
+        var context = new SecurityKeyAuthenticationHandlerTestContext
+        {
+            AuthenticationException = new OperationCanceledException("Lookup timed out."),
+        };
+        context.HttpContext.Request.Headers.Append(context.Options.HeaderName, "valid-key");
+
+        var result = await AuthenticateAsync(context);
+
+        Assert.NotNull(result.Failure);
+    }
+
+    [Fact]
+    public async Task HandleAuthenticateAsync_RequestAborted_Rethrows()
+    {
+        using var aborted = new CancellationTokenSource();
+        await aborted.CancelAsync();
+
+        var context = new SecurityKeyAuthenticationHandlerTestContext
+        {
+            AuthenticationException = new OperationCanceledException(aborted.Token),
+        };
+        context.HttpContext.RequestAborted = aborted.Token;
+        context.HttpContext.Request.Headers.Append(context.Options.HeaderName, "valid-key");
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => AuthenticateAsync(context));
+    }
+
     private static async Task<ActivityCollector> AuthenticateWithActivityListener(SecurityKeyAuthenticationHandlerTestContext context)
     {
         using var collector = new ActivityCollector();
@@ -182,7 +235,7 @@ public class SecurityKeyDiagnosticsTests
         return measurements;
     }
 
-    private static async Task AuthenticateAsync(SecurityKeyAuthenticationHandlerTestContext context)
+    private static async Task<AuthenticateResult> AuthenticateAsync(SecurityKeyAuthenticationHandlerTestContext context)
     {
         context.HttpContext.Request.Path = Endpoint;
 
@@ -193,18 +246,16 @@ public class SecurityKeyDiagnosticsTests
 
         context.HttpContext.RequestServices = services;
 
-        var handler = new SecurityKeyAuthenticationHandler(
-            new OptionsMonitor(context.AuthenticationOptions),
-            NullLoggerFactory.Instance,
-            UrlEncoder.Default);
+        var options = new OptionsMonitor(context.AuthenticationOptions);
+        var handler = new SecurityKeyAuthenticationHandler(options, NullLoggerFactory.Instance, UrlEncoder.Default);
 
-        AuthenticationScheme scheme = new(SecurityKeyAuthenticationDefaults.AuthenticationScheme, null, typeof(SecurityKeyAuthenticationHandler));
+        AuthenticationScheme scheme = new(SecurityKeyAuthenticationDefaults.AuthenticationScheme, null, handler.GetType());
 
         await handler.InitializeAsync(
             scheme: scheme,
             context: context.HttpContext);
 
-        await handler.AuthenticateAsync();
+        return await handler.AuthenticateAsync();
     }
 
     private static object? GetTagValue(Activity activity, string key)

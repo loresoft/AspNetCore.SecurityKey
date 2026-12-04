@@ -17,7 +17,7 @@ namespace AspNetCore.SecurityKey;
 public class SecurityKeyAuthenticationHandler : AuthenticationHandler<SecurityKeyAuthenticationSchemeOptions>
 {
     private static readonly AuthenticateResult InvalidSecurityKey = AuthenticateResult.Fail("Invalid Security Key");
-    private static readonly AuthenticateResult AuthenticationError = AuthenticateResult.Fail("Authentication error");
+    private static readonly AuthenticateResult AuthenticationError = AuthenticateResult.Fail("Authentication Error");
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SecurityKeyAuthenticationHandler"/> class.
@@ -41,16 +41,14 @@ public class SecurityKeyAuthenticationHandler : AuthenticationHandler<SecurityKe
     /// </returns>
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var startTimestamp = 0L;
+        // taken first so an error while resolving providers or reading the key has a real duration
+        var startTimestamp = Stopwatch.GetTimestamp();
         string? endpoint = null;
         Activity? activity = null;
 
         try
         {
-            // Resolve provider when configured; otherwise use the default registration.
-            var keyExtractor = string.IsNullOrEmpty(Options.ProviderServiceKey)
-                ? Context.RequestServices.GetRequiredService<ISecurityKeyExtractor>()
-                : Context.RequestServices.GetRequiredKeyedService<ISecurityKeyExtractor>(Options.ProviderServiceKey);
+            var keyExtractor = GetProvider<ISecurityKeyExtractor>();
 
             // Extract the security key from the request using the configured extractor
             var securityKey = keyExtractor.GetKey(Context);
@@ -59,27 +57,18 @@ public class SecurityKeyAuthenticationHandler : AuthenticationHandler<SecurityKe
             if (string.IsNullOrEmpty(securityKey))
                 return AuthenticateResult.NoResult();
 
-            startTimestamp = Stopwatch.GetTimestamp();
-            activity = SecurityKeyDiagnostics.ActivitySource.StartActivity(SecurityKeyDiagnostics.AuthenticationActivityName, ActivityKind.Server);
-
             endpoint = GetEndpoint();
-
-            activity?.SetTag(SecurityKeyDiagnostics.AuthenticationSchemeTagName, Scheme.Name);
-            activity?.SetTag(SecurityKeyDiagnostics.EndpointTagName, endpoint);
+            activity = StartActivity(endpoint);
 
             var ipAddress = keyExtractor.GetRemoteAddress(Context);
-
-            // Resolve provider when configured; otherwise use the default registration.
-            var keyValidator = string.IsNullOrEmpty(Options.ProviderServiceKey)
-                ? Context.RequestServices.GetRequiredService<ISecurityKeyValidator>()
-                : Context.RequestServices.GetRequiredKeyedService<ISecurityKeyValidator>(Options.ProviderServiceKey);
+            var keyValidator = GetProvider<ISecurityKeyValidator>();
 
             // Authenticate the security key and get the claims identity
             var identity = await keyValidator.Authenticate(securityKey, ipAddress, Scheme.Name, Context.RequestAborted);
 
             if (!identity.IsAuthenticated)
             {
-                Logger.LogWarning("Invalid security key {SecurityKey} from IP {IPAddress}", securityKey, ipAddress);
+                SecurityKeyDiagnostics.LogInvalidSecurityKey(Logger, securityKey, ipAddress);
 
                 return CompleteAuthentication(
                     result: InvalidSecurityKey,
@@ -92,11 +81,11 @@ public class SecurityKeyAuthenticationHandler : AuthenticationHandler<SecurityKe
             }
 
             // create a user claim for the security key
-            var principal = new ClaimsPrincipal(identity);
-            var ticket = new AuthenticationTicket(principal, Scheme.Name);
+            ClaimsPrincipal keyPrincipal = new(identity);
+            AuthenticationTicket keyTicket = new(keyPrincipal, Scheme.Name);
 
             return CompleteAuthentication(
-                result: AuthenticateResult.Success(ticket),
+                result: AuthenticateResult.Success(keyTicket),
                 activity: activity,
                 startTimestamp: startTimestamp,
                 authenticationResult: SecurityKeyDiagnostics.AuthenticationResultSuccess,
@@ -108,8 +97,12 @@ public class SecurityKeyAuthenticationHandler : AuthenticationHandler<SecurityKe
         {
             throw;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
+            // includes cancellations the request did not ask for, such as a validator's own timeout,
+            // and errors raised before the key was read, when there is no activity or endpoint yet
+            endpoint ??= GetEndpoint();
+            activity ??= StartActivity(endpoint);
             activity?.AddException(ex);
 
             return CompleteAuthentication(
@@ -145,6 +138,31 @@ public class SecurityKeyAuthenticationHandler : AuthenticationHandler<SecurityKe
             failureReason: failureReason);
 
         return result;
+    }
+
+    private T GetProvider<T>()
+        where T : notnull
+    {
+        var services = Context.RequestServices;
+
+        // AddSecurityKey sets ProviderServiceKey to the scheme name, which keys this scheme's providers;
+        // without it, use the default registration.
+        return string.IsNullOrEmpty(Options.ProviderServiceKey)
+            ? services.GetRequiredService<T>()
+            : services.GetRequiredKeyedService<T>(Options.ProviderServiceKey);
+    }
+
+    private Activity? StartActivity(string endpoint)
+    {
+        // Started before validation so work the validator traces is nested under it.
+        var activity = SecurityKeyDiagnostics.ActivitySource.StartActivity(
+            SecurityKeyDiagnostics.AuthenticationActivityName,
+            ActivityKind.Server);
+
+        activity?.SetTag(SecurityKeyDiagnostics.AuthenticationSchemeTagName, Scheme.Name);
+        activity?.SetTag(SecurityKeyDiagnostics.EndpointTagName, endpoint);
+
+        return activity;
     }
 
     private string GetEndpoint()

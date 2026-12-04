@@ -1,25 +1,51 @@
 @HostAddress = https://localhost:7216
+@ApiKey = 01HSGVBSF99SK6XMJQJYF0X3WQ
+@InternalAddress = 10.20.1.15
+@ExternalAddress = 203.0.113.50
 
-###
 
+### Public (200)
 GET {{HostAddress}}/weather/
 Accept: application/json
 
-###
-
+### Endpoint filter, API key in header (200)
 GET {{HostAddress}}/users/
 Accept: application/json
-X-API-KEY: 01HSGVBSF99SK6XMJQJYF0X3WQ
+X-API-KEY: {{ApiKey}}
 
-###
+### Endpoint filter, API key as bearer token, see BearerSecurityKeyExtractor (200)
+GET {{HostAddress}}/users/
+Accept: application/json
+Authorization: Bearer {{ApiKey}}
 
+### Endpoint filter, API key from an allowed network, resolved from X-Forwarded-For (200)
+GET {{HostAddress}}/users/
+Accept: application/json
+X-API-KEY: {{ApiKey}}
+X-Forwarded-For: {{InternalAddress}}
+
+### Endpoint filter, API key from an address not allowed for keys (401)
+GET {{HostAddress}}/users/
+Accept: application/json
+X-API-KEY: {{ApiKey}}
+X-Forwarded-For: {{ExternalAddress}}
+
+### Default policy, authenticated API key (200)
 GET {{HostAddress}}/addresses/
 Accept: application/json
-X-API-KEY: 01HSGVBSF99SK6XMJQJYF0X3WQ
+X-API-KEY: {{ApiKey}}
 
-
-###
-
+### Public, caller name from the API key (200)
 GET {{HostAddress}}/current/
 Accept: application/json
-X-API-KEY: 01HSGVBSF99SK6XMJQJYF0X3WQ
+X-API-KEY: {{ApiKey}}
+
+
+### Client address, direct (200, localhost)
+GET {{HostAddress}}/client
+Accept: application/json
+
+### Client address, resolved from X-Forwarded-For (200, ExternalAddress)
+GET {{HostAddress}}/client
+Accept: application/json
+X-Forwarded-For: {{ExternalAddress}}

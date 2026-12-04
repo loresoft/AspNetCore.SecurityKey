@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+
+using Microsoft.Extensions.Logging;
 
 namespace AspNetCore.SecurityKey;
 
@@ -98,6 +101,29 @@ public static class SecurityKeyDiagnostics
         unit: "ms",
         description: "Duration of SecurityKey authentication attempts.");
 
+    private static readonly Action<ILogger, string?, IPAddress?, Exception?> LogInvalidSecurityKeyMessage =
+        LoggerMessage.Define<string?, IPAddress?>(
+            LogLevel.Warning,
+            new EventId(1, "InvalidSecurityKey"),
+            "Invalid security key {SecurityKeyHash} from IP {IPAddress}");
+
+    private static bool AuthenticationMetricsEnabled
+        => AuthenticationRequestCounter.Enabled
+        || AuthenticationFailureCounter.Enabled
+        || AuthenticationDurationHistogram.Enabled;
+
+    /// <summary>
+    /// Logs a rejected security API key. Only a SHA-256 hash of the key is written so secrets,
+    /// including mistyped or revoked keys, never reach the logs.
+    /// </summary>
+    internal static void LogInvalidSecurityKey(ILogger logger, string? securityKey, IPAddress? ipAddress)
+    {
+        if (!logger.IsEnabled(LogLevel.Warning))
+            return;
+
+        LogInvalidSecurityKeyMessage(logger, ComputeSecurityKeyHash(securityKey), ipAddress, null);
+    }
+
     internal static Activity? StartAuthenticationActivity(string pattern)
     {
         var activity = ActivitySource.StartActivity(AuthenticationActivityName, ActivityKind.Server);
@@ -115,6 +141,10 @@ public static class SecurityKeyDiagnostics
         string? endpoint = null,
         string? failureReason = null)
     {
+        // skip hashing the key when nothing is listening
+        if (activity is null && !AuthenticationMetricsEnabled)
+            return;
+
         if (!string.IsNullOrWhiteSpace(scheme))
             activity?.SetTag(AuthenticationSchemeTagName, scheme);
 
@@ -164,12 +194,8 @@ public static class SecurityKeyDiagnostics
         string? endpoint = null,
         string? client = null)
     {
-        if (!AuthenticationRequestCounter.Enabled &&
-            !AuthenticationFailureCounter.Enabled &&
-            !AuthenticationDurationHistogram.Enabled)
-        {
+        if (!AuthenticationMetricsEnabled)
             return;
-        }
 
         TagList tags =
         [

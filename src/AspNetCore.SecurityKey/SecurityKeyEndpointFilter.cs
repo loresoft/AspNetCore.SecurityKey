@@ -74,7 +74,7 @@ public class SecurityKeyEndpointFilter : IEndpointFilter
                 return await next(context);
             }
 
-            _logger.LogWarning("Invalid security key {SecurityKey} from IP {IPAddress}", securityKey, ipAddress);
+            SecurityKeyDiagnostics.LogInvalidSecurityKey(_logger, securityKey, ipAddress);
 
             SecurityKeyDiagnostics.CompleteAuthentication(
                 activity: activity,
