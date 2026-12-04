@@ -26,13 +26,11 @@ public static class Program
 
         builder.Services.AddOpenApi();
 
-        // needed do to load balancer and reverse proxy in front of the app service
+        // Register actual load balancer or reverse proxy addresses in KnownProxies or KnownIPNetworks.
         builder.Services
             .Configure<ForwardedHeadersOptions>(options =>
             {
                 options.ForwardedHeaders = ForwardedHeaders.All;
-                options.KnownIPNetworks.Clear();
-                options.KnownProxies.Clear();
                 options.AllowedHosts.Clear();
             });
 

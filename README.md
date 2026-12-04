@@ -640,7 +640,7 @@ public class DatabaseSecurityKeyValidator : ISecurityKeyValidator
 
     public async ValueTask<ClaimsIdentity> Authenticate(string? value, IPAddress? ipAddress = null, string? scheme = null, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrEmpty(value))
+        if (string.IsNullOrEmpty(value) || !await Validate(value, ipAddress, cancellationToken))
             return new ClaimsIdentity();
 
         var apiKey = await _repository.GetApiKeyAsync(value, cancellationToken);
