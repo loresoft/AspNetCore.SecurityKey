@@ -543,8 +543,14 @@ var securedGroup = app.MapGroup("/api/secure")
 securedGroup.MapGet("/data", () => "Secured data");
 securedGroup.MapPost("/action", () => "Secured action");
 
+// Works with any IEndpointConventionBuilder, such as the MCP C# SDK
+app.MapMcp("/mcp")
+   .RequireSecurityKey();
+
 app.Run();
 ```
+
+`.RequireSecurityKey()` can be applied to any `IEndpointConventionBuilder`, including `RouteHandlerBuilder`, `RouteGroupBuilder`, and builders returned by library `Map*` methods such as `MapMcp()`. It adds an endpoint filter, so it applies to endpoints that run endpoint filters: minimal API endpoints (including `RequestDelegate` endpoints) and controller actions. For other endpoint types, use the [authentication scheme](#4-authentication-scheme-pattern-full-integration) with `RequireAuthorization()`.
 
 ### 4. Authentication Scheme Pattern (Full Integration)
 
